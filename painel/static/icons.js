@@ -21,6 +21,8 @@ const P = {
   quote: '<path d="M5 17.5c0-4 1.5-7 4.5-8.5M14 17.5c0-4 1.5-7 4.5-8.5"/><circle cx="7" cy="15.5" r="2.5"/><circle cx="16" cy="15.5" r="2.5"/>',
   euro: '<path d="M17.5 6.2A6.5 6.5 0 1 0 17.5 17.8M4.5 10.5h9M4.5 13.5h9"/>',
   down: '<path d="m6 9 6 6 6-6"/>',
+  right: '<path d="m9 6 6 6-6 6"/>',
+  undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
 };
 
 export function icon(name, cls = '') {

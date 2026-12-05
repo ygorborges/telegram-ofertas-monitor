@@ -13,6 +13,7 @@ const state = {
   keywords: null,
   filter: { kind: 'sent', term: null, day: null, q: '' },
   seen: Number(localStorage.getItem('ofertas.seen') || 0),
+  legacyOpen: localStorage.getItem('ofertas.legacyOpen') === '1',
   sig: '',
 };
 
@@ -29,12 +30,13 @@ async function api(path, opts = {}) {
   return data;
 }
 
-function toast(msg) {
+function toast(msg, action = null) {
   const t = $('#toast');
-  t.textContent = msg;
+  t.innerHTML = `<span>${esc(msg)}</span>${action ? `<button type="button" class="toast-btn">${esc(action.label)}</button>` : ''}`;
+  if (action) t.querySelector('.toast-btn').onclick = () => { t.hidden = true; action.run(); };
   t.hidden = false;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { t.hidden = true; }, 3200);
+  toast.timer = setTimeout(() => { t.hidden = true; }, action ? 6000 : 3200);
 }
 
 const dayKey = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
@@ -187,7 +189,12 @@ function renderChart() {
 
 function matchesFilter(e, { skipTerm = false } = {}) {
   const f = state.filter;
-  if (f.kind !== 'all' && e.kind !== f.kind) return false;
+  if (f.kind === 'archived') {
+    if (!e.archived) return false;
+  } else {
+    if (e.archived) return false;
+    if (f.kind !== 'all' && e.kind !== f.kind) return false;
+  }
   if (f.day && dayKey(new Date(e.ts)) !== f.day) return false;
   if (!skipTerm && f.term && !(f.term in (e.terms || {})) && !(e.excluded || []).includes(f.term)) return false;
   if (f.q) {
@@ -209,64 +216,108 @@ function renderTerms() {
     `<button class="term-chip ${state.filter.term === t ? 'sel' : ''}" type="button" data-term="${esc(t)}">${esc(t)} <b>${n}</b></button>`).join('');
 }
 
+function tagsOf(e) {
+  return Object.entries(e.terms || {}).map(([k, w]) => `<span class="tag">${termLabel(k, w)}</span>`).join('')
+    + (e.excluded || []).map((x) => `<span class="tag ex">${icon('ban')}${esc(x)}</span>`).join('');
+}
+
 function card(e, i) {
   const d = when(e);
   const fresh = new Date(e.ts).getTime() > state.seen && state.seen > 0;
   const photo = e.photo
     ? `<div class="offer-photo"><img src="/photos/${esc(e.photo)}" alt="" loading="lazy">${e.price ? `<span class="price">${esc(e.price)}</span>` : ''}</div>`
     : `<div class="offer-photo empty">${e.price ? `<span class="price">${esc(e.price)}</span>` : icon(e.kind === 'ignored' ? 'ban' : 'quote')}</div>`;
-  const tags = Object.entries(e.terms || {}).map(([k, w]) => `<span class="tag">${termLabel(k, w)}</span>`).join('')
-    + (e.excluded || []).map((x) => `<span class="tag ex">${icon('ban')}${esc(x)}</span>`).join('');
-  return `<button class="offer ${e.kind} ${fresh ? 'fresh' : ''}" type="button" data-idx="${i}" style="animation-delay:${Math.min(i, 12) * 25}ms">
+  const dismiss = e.key ? (e.archived
+    ? `<button class="dismiss" type="button" data-unarchive="${esc(e.key)}" title="Voltar a mostrar" aria-label="Desarquivar">${icon('undo')}</button>`
+    : `<button class="dismiss" type="button" data-archive="${esc(e.key)}" title="Arquivar: não me interessa" aria-label="Arquivar">${icon('close')}</button>`) : '';
+  return `<article class="offer ${e.kind} ${fresh ? 'fresh' : ''}" tabindex="0" data-idx="${i}" style="animation-delay:${Math.min(i, 12) * 25}ms">
+    ${dismiss}
     ${photo}
     <div class="offer-body">
-      <div class="tags">${tags}</div>
+      <div class="tags">${tagsOf(e)}</div>
       <p class="offer-text">${esc(e.text || '')}</p>
       <div class="offer-foot"><span class="ch">${esc(e.channel)}</span><time>${hhmm(d)}</time></div>
     </div>
-  </button>`;
+  </article>`;
 }
 
 function legacyRow(e) {
   const d = when(e);
-  const tags = Object.entries(e.terms || {}).map(([k, w]) => `<span class="tag">${termLabel(k, w)}</span>`).join('')
-    + (e.excluded || []).map((x) => `<span class="tag ex">${icon('ban')}${esc(x)}</span>`).join('');
-  return `<div class="legacy ${e.kind}"><i></i><div><div class="tags">${tags}</div></div><small>${hhmm(d)} · ${esc(e.channel)}</small></div>`;
+  return `<div class="legacy ${e.kind}"><i></i><div><div class="tags">${tagsOf(e)}</div></div><small>${hhmm(d)} · ${esc(e.channel)}</small></div>`;
+}
+
+function groupByDay(items) {
+  const groups = [];
+  for (const e of items) {
+    const k = dayKey(new Date(e.ts));
+    if (!groups.length || groups.at(-1).k !== k) groups.push({ k, d: new Date(e.ts), items: [] });
+    groups.at(-1).items.push(e);
+  }
+  return groups;
+}
+
+function renderLegacy(old) {
+  if (!old.length) return '';
+  const open = state.legacyOpen;
+  const terms = new Map();
+  for (const e of old) for (const t of Object.keys(e.terms || {})) terms.set(t, (terms.get(t) || 0) + 1);
+  const top = [...terms].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([t]) => esc(t)).join(', ');
+  const shown = old.slice(0, RENDER_LIMIT);
+  return `<section class="legacy-section ${open ? 'open' : ''}">
+    <button class="legacy-toggle" type="button" data-act="legacy-toggle" aria-expanded="${open}">
+      <span class="chev">${icon('right')}</span>
+      <span class="lt-text"><b>Alertas antigos</b><small>${old.length} do registo do monitor, sem texto, foto nem link${top ? ` · ${top}` : ''}</small></span>
+      <span class="lt-act">${open ? 'Recolher' : 'Mostrar'}</span>
+    </button>
+    ${open ? groupByDay(shown).map((g) => `
+      <div class="day-head small"><h3>${esc(dayLabel(g.d))}</h3><span>${g.items.length}</span></div>
+      <div class="legacy-list">${g.items.map(legacyRow).join('')}</div>`).join('')
+      + (old.length > RENDER_LIMIT ? `<p class="legacy-note">A mostrar ${RENDER_LIMIT} de ${old.length}. Usa a procura ou os filtros para chegar aos outros.</p>` : '') : ''}
+  </section>`;
 }
 
 function renderFeed() {
   const list = state.events.filter((e) => matchesFilter(e));
   state.visible = list;
-  const shown = list.slice(0, RENDER_LIMIT);
+  const rich = list.filter((e) => !e.legacy);
+  const old = list.filter((e) => e.legacy);
+  const shown = rich.slice(0, RENDER_LIMIT);
+  let html = '';
   if (!shown.length) {
     const anyFilter = state.filter.term || state.filter.day || state.filter.q;
-    $('#feed').innerHTML = `<div class="empty">${icon(anyFilter ? 'search' : 'bell')}<b>${anyFilter ? 'Nada com estes filtros' : 'Ainda sem alertas aqui'}</b>
-      ${anyFilter ? 'Tira um filtro ou procura noutros dias.' : 'Quando o monitor encontrar uma oferta, ela aparece aqui.'}</div>`;
+    const archivedView = state.filter.kind === 'archived';
+    html = `<div class="empty">${icon(anyFilter ? 'search' : archivedView ? 'close' : 'bell')}<b>${anyFilter ? 'Nada com estes filtros'
+      : archivedView ? 'Nenhum alerta arquivado' : 'Ainda sem alertas novos aqui'}</b>
+      ${anyFilter ? 'Tira um filtro ou procura noutros dias.' : archivedView ? 'Toca no X de um alerta para o arquivar.'
+      : 'Quando o monitor encontrar uma oferta, ela aparece aqui com foto, preço e link.'}</div>`;
   } else {
-    const groups = [];
-    for (const e of shown) {
-      const k = dayKey(new Date(e.ts));
-      if (!groups.length || groups.at(-1).k !== k) groups.push({ k, d: new Date(e.ts), items: [] });
-      groups.at(-1).items.push(e);
-    }
-    let noted = false;
-    $('#feed').innerHTML = groups.map((g) => {
-      const rich = g.items.filter((e) => !e.legacy);
-      const old = g.items.filter((e) => e.legacy);
-      const n = g.items.length;
-      return `<section>
-        <div class="day-head"><h2>${esc(dayLabel(g.d))}</h2><span>${n} ${n === 1 ? 'registo' : 'registos'}</span></div>
-        ${rich.length ? `<div class="grid">${rich.map((e) => card(e, list.indexOf(e))).join('')}</div>` : ''}
-        ${old.length ? `<div class="legacy-list" ${rich.length ? 'style="margin-top:14px"' : ''}>${old.map(legacyRow).join('')}</div>
-          ${noted ? '' : (noted = true, '<p class="legacy-note">Alertas de antes do painel: só o registo do monitor, sem texto, foto nem link.</p>')}` : ''}
-      </section>`;
-    }).join('');
+    html = groupByDay(shown).map((g) => `<section>
+        <div class="day-head"><h2>${esc(dayLabel(g.d))}</h2><span>${g.items.length} ${g.items.length === 1 ? 'alerta' : 'alertas'}</span></div>
+        <div class="grid">${g.items.map((e) => card(e, list.indexOf(e))).join('')}</div>
+      </section>`).join('');
   }
+  $('#feed').innerHTML = html + renderLegacy(old);
   const more = $('#more');
   more.hidden = state.days === 'all';
-  more.textContent = list.length > RENDER_LIMIT ? `A mostrar ${RENDER_LIMIT} de ${list.length}. Afina a procura para ver o resto.`
+  more.textContent = rich.length > RENDER_LIMIT ? `A mostrar ${RENDER_LIMIT} de ${rich.length}. Afina a procura para ver o resto.`
     : state.days === 30 ? 'Ver os últimos 90 dias' : 'Ver tudo';
-  more.disabled = list.length > RENDER_LIMIT;
+  more.disabled = rich.length > RENDER_LIMIT;
+}
+
+async function setArchived(key, archived) {
+  const e = state.events.find((x) => x.key === key);
+  if (!e) return;
+  e.archived = archived;
+  if ($('#sheet').dataset.view === 'detail') closeSheet();
+  renderTerms(); renderFeed();
+  try {
+    await api('/api/archive', { method: 'POST', body: { keys: [key], archived } });
+    toast(archived ? 'Alerta arquivado.' : 'Alerta de volta à lista.', archived ? { label: 'Desfazer', run: () => setArchived(key, false) } : null);
+  } catch (err) {
+    e.archived = !archived;
+    renderTerms(); renderFeed();
+    toast(`Não consegui guardar: ${err.message}`);
+  }
 }
 
 function renderAll() {
@@ -339,6 +390,7 @@ function openDetail(e) {
         ${e.price ? `<dt>Preço lido</dt><dd>${esc(e.price)} <small style="color:var(--muted)">(lido da imagem)</small></dd>` : ''}
         <dt>Resultado</dt><dd>${e.kind === 'sent' ? 'Alerta enviado para as Mensagens Salvas' : 'Ignorado por uma palavra excludente'}</dd>
       </dl>
+      ${e.key ? `<button class="btn-secondary" type="button" style="margin-bottom:10px" data-${e.archived ? 'unarchive' : 'archive'}="${esc(e.key)}">${icon(e.archived ? 'undo' : 'close')}${e.archived ? 'Voltar a mostrar' : 'Arquivar: não me interessa'}</button>` : ''}
       ${e.link ? `<div class="btn-row">
         <a class="btn-primary" href="${esc(e.link)}" target="_blank" rel="noopener">${icon('send')}Abrir no Telegram</a>
         <button class="btn-secondary" type="button" data-act="copy" data-link="${esc(e.link)}">${icon('external')}Copiar link</button>
@@ -548,7 +600,13 @@ async function restart() {
 
 document.addEventListener('click', async (ev) => {
   const t = ev.target.closest('button, a');
-  if (!t) return;
+  if (!t) {
+    const card = ev.target.closest('.offer');
+    if (card) openDetail(state.visible[Number(card.dataset.idx)]);
+    return;
+  }
+  if (t.dataset.archive) return setArchived(t.dataset.archive, true);
+  if (t.dataset.unarchive) return setArchived(t.dataset.unarchive, false);
   if (t.id === 'status-btn') return openStatus();
   if (t.id === 'sheet-close') return closeSheet();
   if (t.id === 'more') {
@@ -572,7 +630,6 @@ document.addEventListener('click', async (ev) => {
     renderTerms(); renderFeed();
     return;
   }
-  if (t.dataset.idx) return openDetail(state.visible[Number(t.dataset.idx)]);
   if (t.dataset.kwtab) { kw.tab = t.dataset.kwtab; return renderKeywords(); }
   if (t.dataset.kwdel) {
     kw.work[kw.tab] = kw.work[kw.tab].filter((w) => w !== t.dataset.kwdel);
@@ -585,6 +642,11 @@ document.addEventListener('click', async (ev) => {
     case 'kw-save': return kwSave();
     case 'restart': return restart();
     case 'reload-log': return loadLog();
+    case 'legacy-toggle':
+      state.legacyOpen = !state.legacyOpen;
+      localStorage.setItem('ofertas.legacyOpen', state.legacyOpen ? '1' : '0');
+      renderFeed();
+      return;
     case 'clear-day': state.filter.day = null; renderChart(); renderTerms(); renderFeed(); return;
     case 'copy':
       try { await navigator.clipboard.writeText(t.dataset.link); toast('Link copiado.'); } catch { toast(t.dataset.link); }
@@ -598,7 +660,13 @@ document.addEventListener('submit', (ev) => {
 });
 
 $('#backdrop').addEventListener('click', () => closeSheet());
-document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeSheet(); });
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') closeSheet();
+  if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.classList?.contains('offer')) {
+    ev.preventDefault();
+    openDetail(state.visible[Number(ev.target.dataset.idx)]);
+  }
+});
 
 $('#search').addEventListener('input', (ev) => {
   clearTimeout(renderFeed.timer);

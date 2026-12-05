@@ -15,3 +15,4 @@ monitor_status.json
 monitor_status.tmp
 painel/painel.log*
 alertas_antigos.jsonl
+alertas_arquivados.json

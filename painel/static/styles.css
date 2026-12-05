@@ -359,3 +359,40 @@ h1 { margin: 0; font-family: var(--display); font-weight: 500; font-size: clamp(
   .legend { order: -1; }
   .filters .seg { flex: 1 1 100%; }
 }
+
+/* Arquivar (X no canto do cartão) */
+.offer { cursor: pointer; }
+.dismiss {
+  position: absolute; top: 10px; right: 10px; z-index: 2;
+  width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center;
+  background: rgba(10, 10, 14, .55); color: #fff;
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  opacity: .75; transition: opacity .2s, background .2s, transform .15s;
+}
+.dismiss .ic { width: 16px; height: 16px; }
+.dismiss:hover { opacity: 1; background: var(--bad); transform: scale(1.06); }
+.offer:hover .dismiss, .offer:focus-within .dismiss { opacity: 1; }
+[data-unarchive].dismiss:hover { background: var(--ok); }
+.toast { display: flex; align-items: center; gap: 14px; }
+.toast-btn { font-weight: 800; color: var(--accent); padding: 4px 2px; }
+@media (prefers-color-scheme: light) { .toast-btn { color: #ffb24a; } }
+
+/* Alertas antigos, recolhíveis */
+.legacy-section { display: flex; flex-direction: column; gap: 10px; }
+.legacy-toggle {
+  display: flex; align-items: center; gap: 12px; width: 100%; text-align: left;
+  padding: 14px 16px; border-radius: 20px; background: var(--surface); border: 1px solid var(--line);
+  transition: background .2s;
+}
+.legacy-toggle:hover { background: var(--surface-hover); }
+.legacy-toggle .chev { width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; background: var(--surface-2); color: var(--muted); transition: transform .25s ease; flex-shrink: 0; }
+.legacy-toggle .chev .ic { width: 17px; height: 17px; }
+.legacy-section.open .legacy-toggle .chev { transform: rotate(90deg); }
+.lt-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.lt-text b { font-size: 15px; }
+.lt-text small { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lt-act { color: var(--muted); font-size: 13px; font-weight: 700; flex-shrink: 0; }
+.day-head.small { margin: 8px 4px 0; }
+.day-head.small h3 { margin: 0; font-size: 14px; font-weight: 700; }
+.day-head.small h3::first-letter { text-transform: uppercase; }
+@media (max-width: 460px) { .lt-act { display: none; } .filters .seg button { padding: 9px 8px; font-size: 13px; } }

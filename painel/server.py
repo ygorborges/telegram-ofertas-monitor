@@ -39,6 +39,7 @@ STATUS_FILE = MONITOR / "monitor_status.json"
 PHOTOS_DIR = MONITOR / "alert_photos"
 LOG_FILE = MONITOR / "monitor.log"
 KW_FILES = {"inclusive": MONITOR / "keywords_inclusivas.txt", "exclusive": MONITOR / "keywords_excludentes.txt"}
+ARCHIVED_FILE = MONITOR / "alertas_arquivados.json"  # alertas que o usuário arquivou no painel
 TASK_NAME = "Telegram Ofertas Monitor"
 STALE_AFTER = 200  # s sem regravar o estado = monitor parado ou preso (o watchdog regrava a cada 60 s)
 
@@ -217,15 +218,53 @@ def _all_events() -> list[dict]:
         return events
 
 
+def event_key(e: dict) -> str | None:
+    if e.get("legacy") or e.get("chat_id") is None:
+        return None
+    return f"{e['kind']}:{e['chat_id']}:{e['message_id']}"
+
+
+_archived_lock = threading.Lock()
+
+
+def load_archived() -> dict:
+    try:
+        return json.loads(ARCHIVED_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except Exception:
+        log.exception("arquivados.json ilegível; a começar vazio")
+        return {}
+
+
+def set_archived(keys: list[str], archived: bool) -> dict:
+    with _archived_lock:
+        data = load_archived()
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        for k in keys:
+            if archived:
+                data[k] = now
+            else:
+                data.pop(k, None)
+        tmp = ARCHIVED_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, ARCHIVED_FILE)
+        return data
+
+
 def load_events(days: int | None) -> list[dict]:
     events = _all_events()
+    archived = load_archived()
     if days:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
         events = [e for e in events if e["ts"] >= cutoff]
     out = []
     for e in events:
+        key = event_key(e)
         if e.get("photo") and not (PHOTOS_DIR / e["photo"]).exists():
             e = {**e, "photo": None}
+        if key:
+            e = {**e, "key": key, "archived": key in archived}
         out.append(e)
     return out
 
@@ -443,6 +482,14 @@ class Handler(BaseHTTPRequestHandler):
                 excluded = find_keywords([str(k).lower() for k in exc], text)
                 verdict = "ignored" if matched and excluded else "sent" if matched else "none"
                 self.send_json({"matched": matched, "excluded": excluded, "verdict": verdict})
+            elif path == "/api/archive":
+                keys = body.get("keys")
+                valid = isinstance(keys, list) and 0 < len(keys) <= 2000 and all(
+                    isinstance(k, str) and re.fullmatch(r"(sent|ignored):-?\d+:\d+", k) for k in keys)
+                if not valid:
+                    raise ValueError("chaves inválidas")
+                set_archived(keys, bool(body.get("archived", True)))
+                self.send_json({"ok": True})
             elif path == "/api/restart":
                 self.send_json(restart_monitor())
             else:
