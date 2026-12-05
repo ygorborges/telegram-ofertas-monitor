@@ -58,13 +58,26 @@ Na primeira execução, o Telethon pede autenticação (número de telefone + c�
 
 Para rodar em segundo plano sem janela de console, depois que a configuração inicial já tiver sido feita pelo menos uma vez (o assistente precisa de terminal, por causa do `input()`), dê duplo-clique em **`Iniciar Monitor.vbs`** — ele chama o `pythonw.exe` do `.venv` do projeto (não o Python global) de forma totalmente invisível, sem piscar console nenhum. Pode até criar um atalho dele na Área de Trabalho ou colocar na pasta de Inicialização do Windows (`shell:startup`) pra subir junto com o PC.
 
+## Painel web
+
+`painel/` é uma página para acompanhar o monitor: estado (ligado, parado, sem resposta) com botão para reiniciar, gráfico dos últimos 30 dias, lista de alertas com foto, preço e link para o Telegram, filtros por termo, dia e texto, edição das palavras-chave e um teste de frase ("isto daria alerta?"). Só usa a biblioteca padrão do Python e o `.venv` do monitor.
+
+```bash
+.venv\Scripts\python painel\server.py      # http://localhost:8450
+```
+
+Ou `painel\Iniciar Painel.vbs` (sem janela). Variáveis: `OFERTAS_PORT` (porta, padrão 8450) e `OFERTAS_MONITOR_DIR` (pasta com os ficheiros do monitor, para testar com uma cópia). Sem senha: qualquer aparelho na mesma rede abre — nunca expor a porta à internet.
+
 ## Arquivos gerados (não versionados)
 
 - `.env` — só existe se você optou por essa forma de configuração; caso contrário as credenciais ficam em variável de ambiente do Windows.
 - `monitor_session.session` — sessão autenticada do Telethon.
 - `monitor_state.json` — último ID de mensagem processado por chat, para não reprocessar/perder mensagens entre execuções. Zerado por "Limpar histórico".
 - `alerted_messages.json` — registro de mensagens já alertadas (últimos 14 dias), separado do arquivo acima e **não** afetado por "Limpar histórico" — é o que garante que forçar uma nova varredura não reenvie duplicata do que já está nas suas Mensagens Salvas.
-- `keywords_inclusivas.txt` / `keywords_excludentes.txt` — criados na primeira vez que você abre "Editar palavras-chave" no menu da bandeja, com o conteúdo atual de `KEYWORDS`/`EXCLUDE_KEYWORDS`. Depois disso, esses arquivos passam a ser a fonte de verdade — edite e salve no Bloco de Notas que o monitor recarrega sozinho.
+- `keywords_inclusivas.txt` / `keywords_excludentes.txt` — **a fonte única das palavras-chave**. Criados no primeiro arranque a partir de `KEYWORDS`/`EXCLUDE_KEYWORDS` (as variáveis só servem para isso); depois edite-os pelo painel ou pelo Bloco de Notas ("Editar palavras-chave" na bandeja) e o monitor recarrega sozinho em até 15 s.
+- `alertas.jsonl` — um JSON por linha com cada alerta enviado e cada mensagem ignorada (canal, termos, texto, link, preço lido), e `alert_photos/` com a foto do post reduzida (apagadas depois de 60 dias). É o que o painel mostra.
+- `alertas_antigos.jsonl` — criado pelo painel uma vez, com os alertas que só existiam no `monitor.log` (sem texto, foto nem link), para não se perderem quando o log gira.
+- `monitor_status.json` — estado atual (ligado, desde quando, último sinal), regravado a cada minuto; o painel usa-o para saber se o monitor está vivo.
 - `monitor.log` (+ `.log.1`, `.log.2`) — log com tudo que o monitor fez (conexão, alertas enviados, ignorados, erros). Como ele roda sem console (`pythonw`), esse arquivo é a única forma de ver o que aconteceu — abra pelo menu da bandeja ("Ver histórico") ou direto num editor de texto. Gira automaticamente por tamanho (não cresce pra sempre).
 
 ## Notas

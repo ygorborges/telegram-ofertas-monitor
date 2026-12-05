@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="pt">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Ofertas</title>
+  <meta name="theme-color" content="#0d0e12" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f3efe7" media="(prefers-color-scheme: light)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Ofertas">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app" id="app">
+    <header class="top">
+      <div class="top-text">
+        <p class="eyebrow" id="date"></p>
+        <h1>Ofertas</h1>
+        <p class="sub-line" id="sub-line"></p>
+      </div>
+      <div class="top-actions">
+        <button class="status-btn" id="status-btn" type="button" aria-label="Estado do monitor">
+          <span class="status-icon" id="status-icon"></span>
+          <span class="status-text">
+            <strong id="status-title">—</strong>
+            <small id="status-detail"></small>
+          </span>
+          <span class="status-dot" id="status-dot"></span>
+        </button>
+      </div>
+    </header>
+
+    <section class="summary" id="summary" aria-live="polite"></section>
+    <section class="scenes" id="actions"></section>
+
+    <section class="card chart-card" id="chart-card">
+      <div class="card-head">
+        <div>
+          <h2>Últimos 30 dias</h2>
+          <p id="chart-sel">Toca num dia para ver só esse dia.</p>
+        </div>
+        <div class="legend"><span><i class="sent"></i>Alertas</span><span><i class="ign"></i>Ignorados</span></div>
+      </div>
+      <div class="chart" id="chart"></div>
+      <div class="chart-ticks" id="chart-ticks"></div>
+    </section>
+
+    <section class="filters">
+      <label class="search">
+        <span id="search-ic"></span>
+        <input id="search" type="search" placeholder="Procurar no texto, canal ou termo" autocomplete="off">
+      </label>
+      <div class="seg" id="kind-seg" role="tablist">
+        <button type="button" data-kind="sent" class="sel">Alertas</button>
+        <button type="button" data-kind="ignored">Ignorados</button>
+        <button type="button" data-kind="all">Tudo</button>
+      </div>
+    </section>
+    <section class="term-chips" id="term-chips"></section>
+
+    <main class="feed" id="feed"></main>
+    <div class="more-wrap"><button class="ghost-btn" id="more" type="button" hidden>Ver mais antigos</button></div>
+
+    <section class="state-screen" id="loading">
+      <div class="loader"><span></span><span></span><span></span></div>
+    </section>
+  </div>
+
+  <div class="sheet-backdrop" id="backdrop" hidden></div>
+  <section class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" hidden>
+    <div class="sheet-grip"></div>
+    <header class="sheet-head">
+      <span class="sheet-icon" id="sheet-icon"></span>
+      <div class="sheet-titles">
+        <h3 id="sheet-title"></h3>
+        <p id="sheet-sub"></p>
+      </div>
+      <button class="round-btn ghost" id="sheet-close" type="button" aria-label="Fechar"></button>
+    </header>
+    <div class="sheet-body" id="sheet-body"></div>
+  </section>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

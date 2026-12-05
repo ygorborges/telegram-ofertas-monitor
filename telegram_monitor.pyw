@@ -23,6 +23,45 @@ for _stream in (sys.stdout, sys.stderr):
         except Exception:
             pass
 
+# Sem console não existe stderr: um traceback não tratado ou um crash nativo matava o
+# processo sem deixar rastro (2026-11-12: sumiu às 22:45 sem uma linha no log). Agora
+# o stderr e o faulthandler vão para um arquivo ao lado do log.
+try:
+    import faulthandler
+    _stderr_file = open('monitor.log.stderr', 'a', encoding='utf-8', buffering=1)
+    if sys.stderr is None:
+        sys.stderr = _stderr_file
+    faulthandler.enable(_stderr_file)
+except Exception:
+    pass
+
+def _single_instance():
+    """Garante uma instância só por pasta (mutex nomeado do Windows). Assim o
+    Agendador de Tarefas pode chamar o atalho de tempos em tempos para religar um
+    monitor que morreu: se já há um rodando, a cópia nova sai em silêncio. Espera até
+    20 s porque no auto-reinício (restart_self) o processo antigo ainda está saindo.
+    O Windows solta o mutex sozinho quando o processo termina, por qualquer motivo."""
+    try:
+        import ctypes
+        import hashlib
+        folder = str(Path(__file__).resolve().parent).lower()
+        name = 'Local\\telegram-ofertas-monitor-' + hashlib.md5(folder.encode()).hexdigest()[:12]
+        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        k32.CreateMutexW.restype = ctypes.c_void_p
+        k32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+        k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        handle = k32.CreateMutexW(None, False, name)
+        if not handle:
+            return None
+        if k32.WaitForSingleObject(handle, 20000) in (0x0, 0x80):  # livre, ou o dono morreu
+            return handle
+    except Exception:
+        return None  # sem a trava (fora do Windows, por exemplo) segue como antes
+    sys.exit(0)
+
+
+_INSTANCE_MUTEX = _single_instance()
+
 try:
     from pystray import Icon, MenuItem
     from PIL import Image, ImageDraw
@@ -30,6 +69,7 @@ try:
     TRAY_AVAILABLE = True
 except Exception:
     TRAY_AVAILABLE = False
+
 
 # OCR nativo do Windows (Windows.Media.Ocr) pra ler o preço que os canais só
 # colocam dentro da imagem. Opcional: sem ele o alerta sai sem a linha de preço.
@@ -236,6 +276,86 @@ def mark_alerted(chat_id, message_id):
     save_alerted(alerted)
 
 
+# Registro para o painel web (painel/): um JSON por linha com cada alerta enviado e
+# cada mensagem ignorada por palavra excludente, mais a foto do post reduzida. O log
+# não guarda o texto nem o link, por isso o painel não teria como os mostrar.
+EVENTS_FILE = Path('alertas.jsonl')
+PHOTOS_DIR = Path('alert_photos')
+PHOTO_RETENTION = timedelta(days=60)
+STATUS_FILE = Path('monitor_status.json')
+EVENT_TEXT_LIMIT = 2000
+
+
+def _save_alert_photo(name, photo_bytes):
+    try:
+        PHOTOS_DIR.mkdir(exist_ok=True)
+        img = Image.open(io.BytesIO(photo_bytes)).convert('RGB')
+        img.thumbnail((720, 720))
+        img.save(PHOTOS_DIR / name, 'JPEG', quality=82)
+        return name
+    except Exception as e:
+        log(f"⚠️ Não consegui guardar a foto do alerta para o painel: {e}")
+        return None
+
+
+def record_event(kind, chat, message, link, matched_words, excluded=(), price=None, photo_bytes=None):
+    """Nunca pode atrapalhar o alerta: qualquer erro aqui só vai para o log."""
+    try:
+        photo = None
+        if photo_bytes and TRAY_AVAILABLE:  # sem Pillow (TRAY_AVAILABLE) não há foto
+            photo = _save_alert_photo(f"{chat.id}_{message.id}.jpg", photo_bytes)
+        text = getattr(message, 'raw_text', None) or ''
+        event = {
+            'kind': kind,
+            'ts': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+            'posted': message.date.astimezone(timezone.utc).isoformat(timespec='seconds'),
+            'chat_id': chat.id,
+            'message_id': message.id,
+            'channel': getattr(chat, 'title', None) or getattr(chat, 'username', None) or '',
+            'link': link,
+            'terms': matched_words,
+            'excluded': list(excluded),
+            'price': price,
+            'photo': photo,
+            'text': text[:EVENT_TEXT_LIMIT],
+        }
+        with EVENTS_FILE.open('a', encoding='utf-8') as f:
+            f.write(json.dumps(event, ensure_ascii=False) + '\n')
+    except Exception as e:
+        log(f"⚠️ Não consegui registar o evento para o painel: {e}")
+
+
+def prune_alert_photos():
+    try:
+        cutoff = time.time() - PHOTO_RETENTION.total_seconds()
+        for f in PHOTOS_DIR.glob('*.jpg'):
+            if f.stat().st_mtime < cutoff:
+                f.unlink()
+    except Exception:
+        pass
+
+
+def write_status(stopped=False):
+    """Estado para o painel. É regravado a cada mudança e a cada minuto pelo watchdog,
+    então um 'updated' antigo quer dizer que o processo parou ou ficou preso."""
+    try:
+        data = {
+            'pid': os.getpid(),
+            'started': PROCESS_STARTED,
+            'connected': bool(CONNECTED) and not stopped,
+            'since': SESSION_START,
+            'alerts_session': ALERTS_SENT,
+            'last_alert': LAST_ALERT_SUMMARY,
+            'stopped': stopped,
+            'updated': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+        }
+        tmp = STATUS_FILE.with_suffix('.tmp')
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+        os.replace(tmp, STATUS_FILE)
+    except Exception:
+        pass
+
+
 def create_tray_image():
     image = Image.new('RGB', (64, 64), color=(0, 120, 212))
     draw = ImageDraw.Draw(image)
@@ -265,6 +385,7 @@ ALERTS_SENT = 0
 LAST_ALERT_SUMMARY = None
 CONNECTED = False
 QUIT_EVENT = None  # asyncio.Event criado em main(); "Sair" na bandeja o aciona
+PROCESS_STARTED = datetime.now(timezone.utc).isoformat(timespec='seconds')
 
 # Espera entre tentativas quando o Telegram fica inacessível (queda de rede, PC
 # acordando da suspensão...). Depois da última, continua tentando nesse intervalo.
@@ -275,6 +396,7 @@ CONNECT_TIMEOUT = 60
 
 
 def update_tray_status():
+    write_status()
     if not tray_icon:
         return
     if not CONNECTED:
@@ -402,37 +524,6 @@ async def extract_price(photo_bytes):
     return None
 
 
-def _persist_keyword_vars(keywords_str, exclude_str):
-    """Salva KEYWORDS/EXCLUDE_KEYWORDS do mesmo jeito que já estavam configuradas
-    (arquivo .env, se existir, ou variável de ambiente do Windows)."""
-    os.environ['KEYWORDS'] = keywords_str
-    os.environ['EXCLUDE_KEYWORDS'] = exclude_str
-
-    env_path = Path('.env')
-    if env_path.exists():
-        lines = env_path.read_text(encoding='utf-8').splitlines()
-        found = {'KEYWORDS': False, 'EXCLUDE_KEYWORDS': False}
-        new_lines = []
-        for line in lines:
-            stripped = line.strip()
-            if stripped.startswith('KEYWORDS='):
-                new_lines.append(_env_line('KEYWORDS', keywords_str))
-                found['KEYWORDS'] = True
-            elif stripped.startswith('EXCLUDE_KEYWORDS='):
-                new_lines.append(_env_line('EXCLUDE_KEYWORDS', exclude_str))
-                found['EXCLUDE_KEYWORDS'] = True
-            else:
-                new_lines.append(line)
-        if not found['KEYWORDS']:
-            new_lines.append(_env_line('KEYWORDS', keywords_str))
-        if not found['EXCLUDE_KEYWORDS']:
-            new_lines.append(_env_line('EXCLUDE_KEYWORDS', exclude_str))
-        env_path.write_text('\n'.join(new_lines) + '\n', encoding='utf-8')
-    else:
-        _set_windows_user_env_var('KEYWORDS', keywords_str)
-        _set_windows_user_env_var('EXCLUDE_KEYWORDS', exclude_str)
-
-
 KEYWORDS_INCLUSIVE_FILE = Path('keywords_inclusivas.txt')
 KEYWORDS_EXCLUDE_FILE = Path('keywords_excludentes.txt')
 KEYWORD_FILE_CHECK_INTERVAL = 15  # segundos entre checagens de mudança nos arquivos
@@ -474,6 +565,14 @@ def _ensure_keyword_files():
         )
 
 
+_ensure_keyword_files()
+# Os .txt são a fonte única das palavras-chave (o painel e o Bloco de Notas editam-nos).
+# As variáveis KEYWORDS/EXCLUDE_KEYWORDS só servem para criar os .txt na primeira vez;
+# antes de 2026-12-05 o arranque lia as variáveis e os .txt só valiam depois de editados.
+KEYWORDS = [k.lower() for k in _read_keyword_file(KEYWORDS_INCLUSIVE_FILE)]
+EXCLUDE_KEYWORDS = [k.lower() for k in _read_keyword_file(KEYWORDS_EXCLUDE_FILE)]
+
+
 def edit_keywords_action(icon, item):
     try:
         _ensure_keyword_files()
@@ -488,10 +587,6 @@ def _reload_keywords_from_files():
     global KEYWORDS, EXCLUDE_KEYWORDS
     KEYWORDS = [k.lower() for k in _read_keyword_file(KEYWORDS_INCLUSIVE_FILE)]
     EXCLUDE_KEYWORDS = [k.lower() for k in _read_keyword_file(KEYWORDS_EXCLUDE_FILE)]
-    try:
-        _persist_keyword_vars(','.join(KEYWORDS), ','.join(EXCLUDE_KEYWORDS))
-    except Exception as e:
-        log(f"⚠️ Palavras-chave recarregadas na memória, mas não consegui persistir: {e}")
     log(f"🔄 Palavras-chave recarregadas do arquivo. Inclusivas: {', '.join(KEYWORDS) or '(nenhuma)'} | Excludentes: {', '.join(EXCLUDE_KEYWORDS) or '(nenhuma)'}")
     show_notification(title='Telegram Ofertas Monitor', message='Palavras-chave recarregadas do arquivo.')
 
@@ -500,6 +595,11 @@ async def watch_keyword_files():
     """Detecta edições nos arquivos de palavras-chave (feitas no Bloco de Notas
     pelo menu 'Editar palavras-chave') e recarrega sem precisar reiniciar."""
     last_mtimes = {}
+    for path in (KEYWORDS_INCLUSIVE_FILE, KEYWORDS_EXCLUDE_FILE):
+        try:
+            last_mtimes[path] = path.stat().st_mtime
+        except FileNotFoundError:
+            pass
     while True:
         await asyncio.sleep(KEYWORD_FILE_CHECK_INTERVAL)
         changed = False
@@ -508,7 +608,7 @@ async def watch_keyword_files():
                 mtime = path.stat().st_mtime
             except FileNotFoundError:
                 continue
-            if last_mtimes.get(path) is not None and mtime != last_mtimes[path]:
+            if mtime != last_mtimes.get(path):
                 changed = True
             last_mtimes[path] = mtime
         if changed:
@@ -598,20 +698,19 @@ async def _process_message(chat, message):
     matched_label = describe_matches(matched_words)
 
     chat_title = getattr(chat, 'title', 'Canal Desconhecido')
+    chat_username = getattr(chat, 'username', None)
+    if chat_username:
+        msg_link = f"https://t.me/{chat_username}/{message.id}"
+    else:
+        msg_link = f"https://t.me/c/{str(chat.id).replace('-100', '')}/{message.id}"
 
     if matched_keywords and excluding_keywords:
+        if not was_already_alerted(chat.id, message.id):
+            record_event('ignored', chat, message, msg_link, matched_words, excluding_keywords)
         log(f"🚫 [IGNORADO] Termo(s) {matched_keywords} encontrado(s) em '{chat_title}', mas excluído por {excluding_keywords}.")
     elif matched_keywords and was_already_alerted(chat.id, message.id):
         log(f"🔁 [DUPLICADO] Termo {matched_keywords} em '{chat_title}' já tinha sido alertado antes — não reenviando.")
     elif matched_keywords:
-        chat_username = getattr(chat, 'username', None)
-
-        if chat_username:
-            msg_link = f"https://t.me/{chat_username}/{message.id}"
-        else:
-            chat_id = str(chat.id).replace('-100', '')
-            msg_link = f"https://t.me/c/{chat_id}/{message.id}"
-
         posted_at = message.date.astimezone().strftime('%d/%m/%Y %H:%M')
 
         photo = getattr(message, 'photo', None)
@@ -647,6 +746,7 @@ async def _process_message(chat, message):
             )
             register_alert_sent(chat_title, matched_keywords)
             mark_alerted(chat.id, message.id)
+            record_event('sent', chat, message, msg_link, matched_words, price=price, photo_bytes=photo_bytes)
         except Exception as e:
             log(f"❌ Erro ao enviar mensagem de alerta (mesmo após esperar o limite): {e}")
 
@@ -787,6 +887,7 @@ async def watchdog():
             pass
         now = time.monotonic()
         gap, last = now - last, now
+        write_status()
         if not CONNECTED or not client.is_connected():
             continue  # o laço do main() já está cuidando
         reason = None
@@ -830,6 +931,8 @@ async def main():
     QUIT_EVENT = asyncio.Event()
     asyncio.create_task(watch_keyword_files())
     asyncio.create_task(watchdog())
+    write_status()
+    prune_alert_photos()
 
     if TRAY_AVAILABLE:
         tray_icon = Icon(
@@ -879,24 +982,53 @@ async def main():
             except OSError as e:
                 log(f"⚠️ A conexão caiu de novo durante a busca de mensagens perdidas: {e}")
     finally:
+        log("👋 Monitor encerrando (saída do laço principal).")
+        arm_exit_deadline()
+        write_status(stopped=True)
         if client.is_connected():
-            await client.disconnect()
+            try:
+                await asyncio.wait_for(client.disconnect(), timeout=15)
+            except Exception as e:  # ex.: sessão SQLite bloqueada; não pode esconder o erro original
+                log(f'⚠️ Erro ao desconectar na saída: {e}')
         if tray_icon:
             tray_icon.stop()
 
+EXIT_DEADLINE = 30  # s que o encerramento tem para terminar antes de o processo ser cortado
+
+
+def arm_exit_deadline():
+    """Garante que o processo morre mesmo se o encerramento pendurar. Um processo preso
+    segura o mutex de instância única e a sessão do Telethon, e a tarefa agendada não
+    consegue religar o monitor (2026-12-04: duas cópias presas após 'database is locked')."""
+    timer = threading.Timer(EXIT_DEADLINE, os._exit, args=(1,))
+    timer.daemon = True
+    timer.start()
+
+
 if __name__ == '__main__':
     import asyncio
+    exit_code = 1
     try:
         asyncio.run(main())
+        exit_code = 0
     except KeyboardInterrupt:
         log("👋 Monitor encerrado pelo usuário.")
+        exit_code = 0
     except Exception as e:
         log(f"❌ Erro fatal: {e}")
         _logger.exception("Traceback completo do erro fatal")
         show_notification(title='Telegram Ofertas Monitor', message=f"Encerrado com erro: {e}")
+    except BaseException as e:  # CancelledError, SystemExit: não são Exception e saíam sem log
+        log(f"❌ Encerrado por {e.__class__.__name__}: {e}")
+        _logger.exception("Traceback completo do encerramento")
     finally:
         if tray_icon:
             try:
                 tray_icon.stop()
             except Exception:
                 pass
+        if exit_code:
+            time.sleep(5)  # tempo para a notificação de erro aparecer
+        # Sai de vez: threads que sobrem (bandeja, Telethon) não podem manter o processo vivo.
+        logging.shutdown()
+        os._exit(exit_code)
