@@ -83,6 +83,12 @@ try:
 except Exception:
     OCR_AVAILABLE = False
 
+# Avaliação das ofertas por modelo (opcional, modo sombra: não filtra nada).
+try:
+    import avaliador
+except Exception:
+    avaliador = None
+
 # Log persistente: sem console (pythonw), é a única forma de saber o que aconteceu.
 LOG_FILE = Path('monitor.log')
 _logger = logging.getLogger('telegram_monitor')
@@ -298,7 +304,7 @@ def _save_alert_photo(name, photo_bytes):
         return None
 
 
-def record_event(kind, chat, message, link, matched_words, excluded=(), price=None, photo_bytes=None):
+def record_event(kind, chat, message, link, matched_words, excluded=(), price=None, photo_bytes=None, evaluation=None):
     """Nunca pode atrapalhar o alerta: qualquer erro aqui só vai para o log."""
     try:
         photo = None
@@ -317,6 +323,7 @@ def record_event(kind, chat, message, link, matched_words, excluded=(), price=No
             'excluded': list(excluded),
             'price': price,
             'photo': photo,
+            'evaluation': evaluation,
             'text': text[:EVENT_TEXT_LIMIT],
         }
         with EVENTS_FILE.open('a', encoding='utf-8') as f:
@@ -657,6 +664,17 @@ def describe_matches(matched_words):
     )
 
 
+async def evaluate_offer(text, price, matched):
+    """Falha aberta: sem avaliação o alerta sai como sempre."""
+    if avaliador is None:
+        return None
+    try:
+        return await avaliador.evaluate(text, price, matched)
+    except Exception as e:
+        log(f"⚠️ Avaliação indisponível ({type(e).__name__}): {str(e)[:200]}")
+        return None
+
+
 _MESSAGES_IN_PROGRESS = set()
 
 
@@ -723,10 +741,13 @@ async def _process_message(chat, message):
                 log(f"⚠️ Não foi possível baixar a imagem do post: {e}")
             price = await extract_price(photo_bytes)
 
+        evaluation = await evaluate_offer(message_text, price, matched_keywords)
+
         header = (
             f"🔔 **Alerta de Oferta Encontrada!**\n\n"
             f"📌 **Termo(s) detectado(s):** {matched_label}\n"
             + (f"💶 **Preço:** {price}\n" if price else "")
+            + (avaliador.describe(evaluation) if evaluation else "")
             + f"📢 **Canal:** {chat_title}\n"
             f"🕒 **Postado em:** {posted_at}\n"
             f"🔗 **Link da Mensagem:** {msg_link}\n\n"
@@ -746,7 +767,7 @@ async def _process_message(chat, message):
             )
             register_alert_sent(chat_title, matched_keywords)
             mark_alerted(chat.id, message.id)
-            record_event('sent', chat, message, msg_link, matched_words, price=price, photo_bytes=photo_bytes)
+            record_event('sent', chat, message, msg_link, matched_words, price=price, photo_bytes=photo_bytes, evaluation=evaluation)
         except Exception as e:
             log(f"❌ Erro ao enviar mensagem de alerta (mesmo após esperar o limite): {e}")
 

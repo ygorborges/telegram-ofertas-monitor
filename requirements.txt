@@ -13,3 +13,6 @@ winrt-Windows.Storage.Streams
 winrt-Windows.Foundation
 winrt-Windows.Foundation.Collections
 winrt-Windows.Globalization
+
+# Opcional: avaliação das ofertas por modelo (precisa de criterios.txt e login da API)
+anthropic
