@@ -83,11 +83,13 @@ try:
 except Exception:
     OCR_AVAILABLE = False
 
-# Avaliação das ofertas por modelo (opcional, modo sombra: não filtra nada).
+# Avaliação das ofertas por modelo (opcional). Desde 2026-12-09 filtra: veredito
+# 'ignorar' não gera alerta (fica no painel como ignorado). Sem avaliação, o alerta sai.
 try:
     import avaliador
 except Exception:
     avaliador = None
+FILTER_BY_EVALUATION = True
 
 # Log persistente: sem console (pythonw), é a única forma de saber o que aconteceu.
 LOG_FILE = Path('monitor.log')
@@ -742,6 +744,14 @@ async def _process_message(chat, message):
             price = await extract_price(photo_bytes)
 
         evaluation = await evaluate_offer(message_text, price, matched_keywords)
+
+        if FILTER_BY_EVALUATION and evaluation and evaluation.get('veredito') == 'ignorar':
+            # Marca como alertada para a varredura de perdidas não a reavaliar (e pagar) de novo.
+            mark_alerted(chat.id, message.id)
+            record_event('ignored', chat, message, msg_link, matched_words, price=price, photo_bytes=photo_bytes, evaluation=evaluation)
+            log(f"🤖 [IGNORADO PELA IA] Termo(s) {matched_label} em '{chat_title}': {evaluation.get('motivo', '')}")
+            update_last_processed(chat.id, message.id)
+            return
 
         header = (
             f"🔔 **Alerta de Oferta Encontrada!**\n\n"

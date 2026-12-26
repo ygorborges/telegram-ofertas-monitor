@@ -218,8 +218,13 @@ function renderTerms() {
 
 function tagsOf(e) {
   return Object.entries(e.terms || {}).map(([k, w]) => `<span class="tag">${termLabel(k, w)}</span>`).join('')
-    + (e.excluded || []).map((x) => `<span class="tag ex">${icon('ban')}${esc(x)}</span>`).join('');
+    + (e.excluded || []).map((x) => `<span class="tag ex">${icon('ban')}${esc(x)}</span>`).join('')
+    + (byAI(e) ? `<span class="tag ex">${icon('ban')}IA</span>` : '');
 }
+
+// Ignorado pela avaliação do modelo (sem palavra excludente).
+const byAI = (e) => e.kind === 'ignored' && !(e.excluded || []).length && e.evaluation?.veredito === 'ignorar';
+const VERDICT = { comprar: 'Comprar', ver: 'Ver', ignorar: 'Ignorar' };
 
 function card(e, i) {
   const d = when(e);
@@ -388,7 +393,8 @@ function openDetail(e) {
         <dt>Publicado</dt><dd>${d.toLocaleString('pt-PT', { dateStyle: 'medium', timeStyle: 'short' })}</dd>
         <dt>Detetado</dt><dd>${new Date(e.ts).toLocaleString('pt-PT', { dateStyle: 'medium', timeStyle: 'short' })}</dd>
         ${e.price ? `<dt>Preço lido</dt><dd>${esc(e.price)} <small style="color:var(--muted)">(lido da imagem)</small></dd>` : ''}
-        <dt>Resultado</dt><dd>${e.kind === 'sent' ? 'Alerta enviado para as Mensagens Salvas' : 'Ignorado por uma palavra excludente'}</dd>
+        <dt>Resultado</dt><dd>${e.kind === 'sent' ? 'Alerta enviado para as Mensagens Salvas' : byAI(e) ? 'Ignorado pela avaliação da IA' : 'Ignorado por uma palavra excludente'}</dd>
+        ${e.evaluation ? `<dt>Avaliação</dt><dd>${esc(VERDICT[e.evaluation.veredito] || e.evaluation.veredito)}: ${esc(e.evaluation.motivo || '')}</dd>` : ''}
       </dl>
       ${e.key ? `<button class="btn-secondary" type="button" style="margin-bottom:10px" data-${e.archived ? 'unarchive' : 'archive'}="${esc(e.key)}">${icon(e.archived ? 'undo' : 'close')}${e.archived ? 'Voltar a mostrar' : 'Arquivar: não me interessa'}</button>` : ''}
       ${e.link ? `<div class="btn-row">

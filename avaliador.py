@@ -1,6 +1,7 @@
-"""Avaliação opcional de cada oferta por um modelo da Anthropic, em modo sombra.
+"""Avaliação opcional de cada oferta por um modelo da Anthropic.
 
-Nada é filtrado: o resultado só acrescenta uma linha ao alerta. Fica desligado se não
+O monitor não envia as ofertas com veredito 'ignorar' (desde 2026-12-09); as outras
+levam uma linha com o veredito. Fica desligado se não
 houver criterios.txt ou o pacote `anthropic`. Ao modelo vão apenas o texto do post do
 canal, o preço lido, as palavras que bateram e os seus critérios. Qualquer falha devolve
 None e o alerta sai como antes.
@@ -76,4 +77,4 @@ async def evaluate(text, price, matched):
 
 
 def describe(result):
-    return f"🤖 **Avaliação (teste):** {VERDICTS[result['veredito']]}: {result['motivo']}\n"
+    return f"🤖 **Avaliação:** {VERDICTS[result['veredito']]}: {result['motivo']}\n"
