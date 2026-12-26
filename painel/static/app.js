@@ -678,6 +678,12 @@ $('#search').addEventListener('input', (ev) => {
 
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 
+// Pílulas para os outros sites da casa: mesma máquina, outra porta.
+for (const a of document.querySelectorAll('.site-link')) {
+  a.href = `http://${location.hostname}:${a.dataset.port}`;
+  a.insertAdjacentHTML('afterbegin', icon(a.dataset.icon));
+}
+
 // ---------- arranque ----------
 
 async function start() {
