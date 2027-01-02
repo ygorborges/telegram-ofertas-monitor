@@ -246,9 +246,25 @@ def save_state(state):
     STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
 
 
-def update_last_processed(chat_id, message_id):
+# Alertas cujo envio falhou: {"chat_id:message_id": tentativas}, dentro do monitor_state.json.
+# O ponteiro do canal avança com as mensagens seguintes, por isso sem esta lista a
+# varredura nunca voltaria a eles.
+UNSENT_KEY = 'alertas_por_enviar'
+MAX_SEND_ATTEMPTS = 5
+
+
+def update_last_processed(chat_id, message_id, unsent=False):
     state = load_state()
     state[str(chat_id)] = max(message_id, state.get(str(chat_id), 0))
+    pending = state.pop(UNSENT_KEY, {})
+    key = f"{chat_id}:{message_id}"
+    attempts = pending.pop(key, 0) + 1
+    if unsent and attempts < MAX_SEND_ATTEMPTS:
+        pending[key] = attempts
+    elif unsent:
+        log(f"❌ Desisti do alerta {key} ao fim de {attempts} tentativas de envio.")
+    if pending:
+        state[UNSENT_KEY] = pending
     save_state(state)
 
 
@@ -690,12 +706,14 @@ async def process_message(chat, message):
         return
     _MESSAGES_IN_PROGRESS.add(key)
     try:
-        await _process_message(chat, message)
+        if await _process_message(chat, message) is False:
+            update_last_processed(chat.id, message.id, unsent=True)
     finally:
         _MESSAGES_IN_PROGRESS.discard(key)
 
 
 async def _process_message(chat, message):
+    """Devolve False se havia um alerta para enviar e o envio falhou."""
     # Ignora a própria conversa de Mensagens Salvas (é lá que o bot posta os alertas)
     if ME_ID is not None and chat.id == ME_ID:
         return
@@ -770,16 +788,20 @@ async def _process_message(chat, message):
 
         try:
             await send_alert(alert_msg, photo=photo, photo_bytes=photo_bytes)
+        except Exception as e:
+            log(f"❌ Erro ao enviar mensagem de alerta (mesmo após esperar o limite), tento de novo na próxima varredura: {e}")
+            return False
+        mark_alerted(chat.id, message.id)  # logo a seguir ao envio: um erro daqui para baixo não pode repetir o alerta
+        try:
             log(f"🔥 [MATCH] Termo(s) {matched_label} encontrado(s) em '{chat_title}' (postado em {posted_at}). Alerta enviado para suas Mensagens Salvas!")
             show_notification(
                 title='Oferta encontrada no Telegram',
                 message=f"{chat_title}: {message_text[:120]}{'...' if len(message_text) > 120 else ''}",
             )
             register_alert_sent(chat_title, matched_keywords)
-            mark_alerted(chat.id, message.id)
             record_event('sent', chat, message, msg_link, matched_words, price=price, photo_bytes=photo_bytes, evaluation=evaluation)
         except Exception as e:
-            log(f"❌ Erro ao enviar mensagem de alerta (mesmo após esperar o limite): {e}")
+            log(f"⚠️ Alerta enviado, mas falhou o registo dele: {e}")
 
     update_last_processed(chat.id, message.id)
 
@@ -787,6 +809,14 @@ async def _process_message(chat, message):
 async def scan_chat_for_missed_messages(chat):
     state = load_state()
     last_processed_id = state.get(str(chat.id))
+
+    unsent = [int(key.rpartition(':')[2]) for key in state.get(UNSENT_KEY, {}) if key.startswith(f"{chat.id}:")]
+    if unsent:
+        for message_id, message in zip(unsent, await client.get_messages(chat, ids=unsent)):
+            if message is None:  # apagada no canal
+                update_last_processed(chat.id, message_id)
+            else:
+                await process_message(chat, message)
 
     if last_processed_id:
         messages = client.iter_messages(chat, min_id=last_processed_id, reverse=True)
